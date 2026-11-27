@@ -1,0 +1,125 @@
+```python
+"""
+Credit Card Fraud Detection System
+Author: Akash Pandey (github.com/Akashpandey620/credit-card-fraud-detection)
+
+Compares Logistic Regression, SVM, KNN, and LightGBM (with HistGradientBoosting fallback)
+on an imbalanced credit card transaction dataset (0.17% fraud).
+"""
+
+import os
+import warnings
+import numpy as np
+import pandas as pd
+from sklearn.datasets import make_classification
+from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import StandardScaler
+from sklearn.linear_model import LogisticRegression
+from sklearn.svm import SVC
+from sklearn.neighbors import KNeighborsClassifier
+from sklearn.ensemble import HistGradientBoostingClassifier
+from sklearn.metrics import (
+    accuracy_score,
+    precision_score,
+    recall_score,
+    f1_score,
+    roc_auc_score,
+    classification_report,
+)
+
+warnings.filterwarnings("ignore")
+
+try:
+    from lightgbm import LGBMClassifier
+    HAS_LIGHTGBM = True
+except ImportError:
+    HAS_LIGHTGBM = False
+
+
+def load_dataset(csv_path: str = "creditcard.csv") -> pd.DataFrame:
+    """Load Kaggle creditcard.csv if present; otherwise generate a realistic imbalanced dataset."""
+    if os.path.exists(csv_path):
+        print(f"[INFO] Loading dataset from '{csv_path}'...")
+        return pd.read_csv(csv_path)
+
+    print(
+        f"[INFO] '{csv_path}' not found locally. Generating a realistic synthetic "
+        "dataset (50,000 transactions, ~0.17% fraud) for immediate execution..."
+    )
+    X, y = make_classification(
+        n_samples=50000,
+        n_features=28,
+        n_informative=16,
+        n_redundant=6,
+        weights=[0.9983, 0.0017],
+        flip_y=0.0005,
+        random_state=42,
+    )
+    columns = [f"V{i}" for i in range(1, 29)]
+    df = pd.DataFrame(X, columns=columns)
+    rng = np.random.default_rng(42)
+    df["Amount"] = np.round(rng.exponential(scale=88.0, size=len(df)), 2)
+    df["Class"] = y
+    return df
+
+
+def create_undersampled_dataset(df: pd.DataFrame, random_state: int = 42) -> pd.DataFrame:
+    """Balance the dataset by undersampling legitimate transactions to match fraud count."""
+    fraud_df = df[df["Class"] == 1]
+    legit_df = df[df["Class"] == 0].sample(n=len(fraud_df), random_state=random_state)
+    balanced_df = pd.concat([fraud_df, legit_df], axis=0).sample(
+        frac=1.0, random_state=random_state
+    )
+    return balanced_df
+
+
+def evaluate_models(X_train, X_test, y_train, y_test) -> pd.DataFrame:
+    """Train and evaluate multiple classifiers and return a comparison summary."""
+    models = {
+        "Logistic Regression": LogisticRegression(max_iter=1000, random_state=42),
+        "SVM (RBF Kernel)": SVC(kernel="rbf", probability=True, random_state=42),
+        "K-Nearest Neighbors": KNeighborsClassifier(n_neighbors=5),
+    }
+
+    if HAS_LIGHTGBM:
+        models["LightGBM"] = LGBMClassifier(
+            n_estimators=200, learning_rate=0.05, random_state=42, verbose=-1
+        )
+    else:
+        models["Gradient Boosting (LightGBM Alt)"] = HistGradientBoostingClassifier(
+            max_iter=200, learning_rate=0.05, random_state=42
+        )
+
+    results = []
+    best_model_name = ""
+    best_auc = -1.0
+    best_preds = None
+
+    for name, model in models.items():
+        model.fit(X_train, y_train)
+        y_pred = model.predict(X_test)
+        y_prob = model.predict_proba(X_test)[:, 1]
+
+        acc = accuracy_score(y_test, y_pred)
+        prec = precision_score(y_test, y_pred, zero_division=0)
+        rec = recall_score(y_test, y_pred, zero_division=0)
+        f1 = f1_score(y_test, y_pred, zero_division=0)
+        auc = roc_auc_score(y_test, y_prob)
+
+        results.append(
+            {
+                "Model": name,
+                "Accuracy (%)": round(acc * 100, 2),
+                "Precision": round(prec, 4),
+                "Recall": round(rec, 4),
+                "F1-Score": round(f1, 4),
+                "ROC-AUC": round(auc, 4),
+            }
+        )
+
+        if auc > best_auc:
+            best_auc = auc
+            best_model_name = name
+            best_preds = y_pred
+
+    results_df = pd.DataFram
